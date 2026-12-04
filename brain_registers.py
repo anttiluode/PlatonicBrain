@@ -4,7 +4,7 @@ Classification is the fuel gauge. Causal geometric transfer is the experiment.
 The first experiment (run.py, runs/) is left exactly as it was.
 
 Stages (each writes to runs_registers/<name>/, rerunnable):
-  fetch      THINGS-EEG2 raw data for one subject from OSF (+ image metadata)
+  fetch      THINGS-EEG2 continuous recordings for one subject (BIDS BDF from NEMAR) + image metadata
   encode     frozen encoder over 12 s chunks; per-trial 0-800 ms frames at the read layer,
              for the real encoder and a random-layer control; raw-EEG baseline features
   train      register heads (independent; --mix adds the mixing arm), linear probe,
@@ -72,22 +72,35 @@ def get_encoder(a):
 
 # ------------------------------------------------------------------ stages
 def st_fetch(a):
-    D.fetch(a.data, a.subject, list_only=a.list, zip_node=a.zip_node)
+    if a.source == "osf":
+        D.fetch(a.data, a.subject, list_only=a.list, zip_node=a.zip_node)
+    else:
+        D.fetch_nemar(a.data, a.subject, list_only=a.list)
 
 
 def st_encode(a):
     fe, model = get_encoder(a)
     enc = D.EEGEncoder(model, a.lens_layer, a.read_layer, a.device)
     enc_r = D.EEGEncoder(D.random_copy(model, a.seed).to(a.device), a.lens_layer, a.read_layer, a.device)
-    files = sorted(raw_dir(a).glob("ses-*/raw_eeg_*.npy"))
+    import re
+    bids = sorted((a.data / f"sub-{a.subject}").glob("ses-*/eeg/*_task-*_eeg.bdf"))
+    files = bids or sorted(raw_dir(a).glob("ses-*/raw_eeg_*.npy"))
     if not files:
-        raise SystemExit(f"No raw files under {raw_dir(a)}; run fetch first")
+        raise SystemExit(f"No recordings under {a.data}; run fetch first")
+    meta = load_meta(a) if (a.data / "image_metadata.npy").exists() else None
     for f in files:
-        stem = f.parent.name + "_" + f.stem.replace("raw_eeg_", "")
+        if bids:
+            ses = re.search(r"ses-(\d+)", f.name).group(1)
+            part = "test" if "task-test" in f.name else "training"
+            run = re.search(r"run-(\d+)", f.name)
+            stem = f"ses-{ses}" + (f"_run-{run.group(1)}" if run else "") + f"_{part}"
+        else:
+            stem = f.parent.name + "_" + f.stem.replace("raw_eeg_", "")
         if (rd(a) / f"{stem}_events.npz").exists():
             print("  [cached]", stem)
             continue
-        D.encode_session(fe, enc, enc_r, f, rd(a))
+        rec = D.read_bids(f, meta) if bids else None
+        D.encode_session(fe, enc, enc_r, f, rd(a), stem=stem, recording=rec)
 
 
 def labels(a):
@@ -376,6 +389,8 @@ def main():
     p.add_argument("--fepa-run", default="runs/default")
     p.add_argument("--force", action="store_true")
     p.add_argument("--list", action="store_true", help="fetch: only list what OSF has (peeks inside zips)")
+    p.add_argument("--source", choices=["nemar", "osf"], default="nemar",
+                   help="fetch: NEMAR BIDS (continuous BDF, default) or OSF (zips; only preprocessed epochs there)")
     p.add_argument("--zip-node", default=None, help="fetch: OSF component id of the zip to extract from")
     p.add_argument("--fake", action="store_true", help="use the synthetic world in --data")
     p.add_argument("--planted", action="store_true", help="fake: EEG patterns are a projection of LM J-vectors")

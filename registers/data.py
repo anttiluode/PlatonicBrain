@@ -19,6 +19,43 @@ WIN = 24          # 0-800 ms after onset, in frames
 CHUNK_S, STRIDE_S, MARGIN_S = 12.0, 8.0, 1.5
 
 
+# ------------------------------------------------------------------ NEMAR (BIDS) download
+NEMAR = "https://data.nemar.org/nm000232/v1.1.1/"
+
+
+def fetch_nemar(data: Path, subject: str, list_only=False, tasks=("train", "test")):
+    """Continuous THINGS-EEG2 recordings, BIDS on NEMAR: sub-XX/ses-YY/eeg/*_task-{train,test}_run-NN_eeg.bdf
+    with events.tsv (onset s, trial_type image/target, tot_img_number, category_name) and channels.tsv."""
+    import requests
+    man = data / "nemar_manifest.json"
+    if not man.exists():
+        data.mkdir(parents=True, exist_ok=True)
+        print("  downloading NEMAR manifest", flush=True)
+        r = requests.get(NEMAR + "manifest.json", timeout=(30, 300))
+        r.raise_for_status()
+        man.write_bytes(r.content)
+    entries = json.loads(man.read_text())
+    sub = f"sub-{int(subject):02d}"
+    pat = re.compile(rf"^{sub}/ses-\d+/eeg/{sub}_ses-\d+_task-({'|'.join(tasks)})(_run-\d+)?_(eeg\.bdf|events\.tsv|channels\.tsv)$")
+    want = [e for e in entries if pat.match(e["path"])]
+    meta = [e for e in entries if e["path"].endswith("image_metadata.npy")]
+    gb = sum(e["size"] for e in want) / 1e9
+    print(f"  {len(want)} files for {sub} ({gb:.1f} GB): "
+          f"{sum(e['path'].endswith('.bdf') for e in want)} recordings")
+    if list_only:
+        for e in want:
+            if e["path"].endswith(".bdf"):
+                print(f"    {e['path']}  {e['size'] / 1e6:.0f} MB")
+        return
+    for e in meta[:1]:
+        get_file(e["url"], data / "image_metadata.npy")
+    for e in want:
+        dst = data / e["path"]
+        if dst.exists() and dst.stat().st_size == e["size"]:
+            continue
+        get_file(e["url"], dst)
+
+
 # ------------------------------------------------------------------ OSF download
 def _osf_get(url):
     import requests
@@ -72,10 +109,15 @@ def get_file(url, dst: Path):
                       timeout=(30, 300), allow_redirects=True) as res:
         res.raise_for_status()
         mode = "ab" if (n and res.status_code == 206) else "wb"
+        total = int(res.headers.get("Content-Length", 0)) + (n if mode == "ab" else 0)
+        done = n if mode == "ab" else 0
         with part.open(mode) as f:
             for chunk in res.iter_content(1 << 20):
                 if chunk:
                     f.write(chunk)
+                    done += len(chunk)
+                    if total > 50e6 and done % (100 << 20) < (1 << 20):
+                        print(f"    {dst.name}: {done / 1e9:.2f}/{total / 1e9:.2f} GB", flush=True)
     part.replace(dst)
     print("  [download]", dst, flush=True)
 
@@ -425,19 +467,50 @@ def read_session(path: Path):
     return raw, ev[:, 0] / raw.info["sfreq"], ev[:, 2].astype(int)
 
 
+def read_bids(bdf: Path, meta: dict | None = None):
+    """BIDS BDF + events.tsv -> (mne.Raw of EEG channels, onset seconds, 1-based image number)."""
+    import mne
+    import pandas as pd
+    raw = mne.io.read_raw_bdf(bdf, preload=True, verbose="ERROR")
+    ch = Path(str(bdf).replace("_eeg.bdf", "_channels.tsv"))
+    if ch.exists():
+        ct = pd.read_csv(ch, sep="\t")
+        kinds = {"EEG": "eeg", "EOG": "eog", "ECG": "ecg", "EMG": "emg", "TRIG": "stim", "MISC": "misc"}
+        types = {n: kinds.get(str(t).upper(), "misc") for n, t in zip(ct["name"], ct["type"]) if n in raw.ch_names}
+        raw.set_channel_types(types, verbose="ERROR")
+    ev = pd.read_csv(str(bdf).replace("_eeg.bdf", "_events.tsv"), sep="\t")
+    ev = ev[ev["trial_type"] == "image"].copy()
+    ev["tot_img_number"] = pd.to_numeric(ev["tot_img_number"], errors="coerce")
+    ev = ev.dropna(subset=["tot_img_number", "onset"])
+    img = ev["tot_img_number"].astype(int).to_numpy()
+    if meta is not None:                                  # sanity: events agree with image_metadata
+        key = "test_img_concepts" if "task-test" in bdf.name else "train_img_concepts"
+        names = np.asarray(meta[key])
+        ok = img <= len(names)
+        bad = int((names[img[ok] - 1] != ev["category_name"].to_numpy()[ok]).sum()) + int((~ok).sum())
+        if bad:
+            print(f"    WARNING: {bad}/{len(img)} events disagree with image_metadata", flush=True)
+    raw.pick("eeg")
+    try:
+        raw.set_montage("standard_1005", on_missing="ignore", verbose="ERROR")
+    except Exception:  # noqa: BLE001
+        pass
+    return raw, ev["onset"].to_numpy(float), img
+
+
 def encode_session(fe, enc: EEGEncoder, enc_rand: EEGEncoder | None, path: Path, out: Path,
-                   batch: int = 4):
+                   batch: int = 4, stem: str | None = None, recording=None):
     """Encode one recording in overlapping 12 s chunks; save each trial's 0-800 ms frames
     at the read layer (real and random encoder), raw-EEG baseline features, and the
     120 Hz input (for later J-lens / steering reruns)."""
     import torch
-    raw, sec, cond = read_session(path)
+    raw, sec, cond = recording if recording is not None else read_session(path)
     b = fe(raw, return_tensors="pt")
     x = b["input_values"][0].float()                     # [41, T] uV at 120 Hz
     mask = b.get("site_mask")
     n_sites = int(mask.sum()) if mask is not None else x.shape[0]
     amp = float(x.abs().median())
-    print(f"    {path.parent.name}/{path.name}: {len(sec)} trials, {n_sites}/41 sites, median |x| {amp:.1f} uV",
+    print(f"    {path.name}: {len(sec)} trials, {n_sites}/41 sites, median |x| {amp:.1f} uV",
           flush=True)
     if not 0.5 < amp < 500:
         print("    WARNING: amplitude outside the expected microvolt range; check units", flush=True)
@@ -468,7 +541,7 @@ def encode_session(fe, enc: EEGEncoder, enc_rand: EEGEncoder | None, path: Path,
                 seg = x[:, onsets[i] * 4:(onsets[i] + WIN) * 4].numpy()
                 rawf[j] = seg.reshape(x.shape[0], WIN, 4).mean(-1).reshape(-1)
     out.mkdir(parents=True, exist_ok=True)
-    stem = path.parent.name + "_" + path.stem.replace("raw_eeg_", "")
+    stem = stem or (path.parent.name + "_" + path.stem.replace("raw_eeg_", ""))
     np.save(out / f"{stem}_real.npy", real)
     if enc_rand:
         np.save(out / f"{stem}_rand.npy", rand)

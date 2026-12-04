@@ -66,7 +66,7 @@ The design follows Sabi's Brain-LLM, reviewed by Sol and Astra:
 
 Classification is only the fuel gauge. Causal J-space transfer is the experiment.
 
-**Data.** [THINGS-EEG2](https://osf.io/3jk45/) raw recordings (Gifford et al. 2022): 63 channels at 1 kHz and 5 Hz RSVP.
+**Data.** THINGS-EEG2 (Gifford et al. 2022) continuous recordings: BIDS BDF on [NEMAR nm000232](https://nemar.org/dataexplorer/detail?dataset_id=nm000232), with events.tsv giving each onset's global image number and concept name. That is about 5 GB per subject: 63 channels at 1 kHz and 5 Hz RSVP. OSF only holds preprocessed 1 s epochs, which are too short for the encoder's 12 s chunks.
 - Training set: 1,654 concepts × 10 images × 4 repetitions.
 - Test set: 200 unseen concepts × 80 repetitions.
 
@@ -79,7 +79,7 @@ The encoder runs over overlapping 12 s chunks, its natural crop length. Each ima
 
 | stage | what it does |
 |---|---|
-| `fetch` | Walks OSF project 3jk45 and downloads `raw_data/sub-XX/ses-0Y/raw_eeg_{training,test}.npy` + `image_metadata.npy`. `--list` shows what OSF actually has. |
+| `fetch` | Downloads one subject's `task-train` / `task-test` BDF recordings + events.tsv + channels.tsv from NEMAR, plus `image_metadata.npy`. `--list` shows the files and sizes first. `--source osf` lists and peeks inside the OSF zips. |
 | `encode` | Frozen encoder over each recording. Per trial it saves the read-layer frames for the **real** encoder and a **random-layer** control, plus raw-EEG features. It also saves the 120 Hz input for later reruns. |
 | `train` | Trains **independent registers** (queries never see each other) and, with `--mix`, the **mixing arm** (self-attention among register tokens, the artificial "parietal" mixer). Baselines: **linear probe**, **raw-EEG linear**, **random-encoder registers**. Saves register activations before the heads. Bonus: category/kingdom on the 200 *unseen* test concepts, with 80 repetitions averaged. |
 | `lens` | J-lens through each head into encoder layer `--lens-layer` (default 8; heads read layer 12). **Self-steering fuel gauge** per register: top-1, relative logit change, and side effects vs the first-order prediction and a shuffled control. The identity register must pass before transfer runs. |
@@ -104,6 +104,6 @@ python brain_registers.py report --subject 01
 - **Design catch from the planted control.** Heads with a 2-layer MLP decode just as well but flatten class geometry: planted CKA 0.04 vs 0.45 without the MLP. The default head is therefore attention pooling → linear (`--mlp` restores the MLP).
 
 **Not verified.**
-- My sandbox cannot reach OSF or Hugging Face, so the OSF walker, the raw file layout and the real encoder have never been exercised here.
+- The BDF reader is tested on a synthetic BIDS recording: it drops targets, keeps only EEG channels and flags events that disagree with `image_metadata.npy`. The NEMAR download and the real encoder have never been run here.
 - `encode` prints sites found and median amplitude per recording; check those first.
 - Expect several GB of raw data per subject.
