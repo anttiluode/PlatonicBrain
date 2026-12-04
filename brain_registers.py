@@ -72,7 +72,7 @@ def get_encoder(a):
 
 # ------------------------------------------------------------------ stages
 def st_fetch(a):
-    D.fetch(a.data, a.subject, list_only=a.list)
+    D.fetch(a.data, a.subject, list_only=a.list, zip_node=a.zip_node)
 
 
 def st_encode(a):
@@ -375,7 +375,8 @@ def main():
     p.add_argument("--fepa", default="../FinnishEnglishPlatonicAlignment")
     p.add_argument("--fepa-run", default="runs/default")
     p.add_argument("--force", action="store_true")
-    p.add_argument("--list", action="store_true", help="fetch: only list what OSF has")
+    p.add_argument("--list", action="store_true", help="fetch: only list what OSF has (peeks inside zips)")
+    p.add_argument("--zip-node", default=None, help="fetch: OSF component id of the zip to extract from")
     p.add_argument("--fake", action="store_true", help="use the synthetic world in --data")
     p.add_argument("--planted", action="store_true", help="fake: EEG patterns are a projection of LM J-vectors")
     p.add_argument("--fake-lm-lens", default=None, help="fake: FEPA-style lens.pt whose words become concepts")

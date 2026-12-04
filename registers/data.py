@@ -80,26 +80,154 @@ def get_file(url, dst: Path):
     print("  [download]", dst, flush=True)
 
 
-def fetch(data: Path, subject: str, parts=("test", "training"), list_only=False):
+class HTTPRangeFile:
+    """Read-only, seekable view of a remote file through HTTP Range requests, so zipfile can
+    list a remote zip and pull single members without downloading the whole archive."""
+
+    def __init__(self, url, block=1 << 20):
+        import requests
+        self.s = requests.Session()
+        r = self.s.get(url, headers={"Range": "bytes=0-0"}, stream=True, timeout=(30, 120), allow_redirects=True)
+        if r.status_code != 206:
+            raise IOError(f"server ignores Range requests (HTTP {r.status_code})")
+        self.url = r.url                                   # follow the redirect once
+        self.size = int(r.headers["Content-Range"].split("/")[-1])
+        r.close()
+        self.pos, self.block, self.cache = 0, block, {}
+
+    def seekable(self):
+        return True
+
+    def readable(self):
+        return True
+
+    def tell(self):
+        return self.pos
+
+    def seek(self, off, whence=0):
+        self.pos = off if whence == 0 else self.pos + off if whence == 1 else self.size + off
+        return self.pos
+
+    def _block(self, i):
+        if i not in self.cache:
+            lo = i * self.block
+            hi = min(self.size, lo + self.block) - 1
+            r = self.s.get(self.url, headers={"Range": f"bytes={lo}-{hi}"}, timeout=(30, 300))
+            r.raise_for_status()
+            if len(self.cache) > 64:
+                self.cache.clear()
+            self.cache[i] = r.content
+        return self.cache[i]
+
+    def read(self, n=-1):
+        if n is None or n < 0:
+            n = self.size - self.pos
+        n = max(0, min(n, self.size - self.pos))
+        out = bytearray()
+        while len(out) < n:
+            b = self._block(self.pos // self.block)
+            o = self.pos % self.block
+            take = b[o:o + n - len(out)]
+            if not take:
+                break
+            out += take
+            self.pos += len(take)
+        return bytes(out)
+
+
+def node_titles(data: Path, nodes):
+    cache = data / "osf_titles.json"
+    t = json.loads(cache.read_text()) if cache.exists() else {}
+    for n in nodes:
+        if n not in t:
+            try:
+                t[n] = _osf_get(f"https://api.osf.io/v2/nodes/{n}/")["data"]["attributes"]["title"]
+            except Exception as e:  # noqa: BLE001
+                t[n] = f"? ({e.__class__.__name__})"
+    cache.write_text(json.dumps(t, indent=1))
+    return t
+
+
+RAW_MEMBER = re.compile(r"raw_eeg_(training|test)\.npy$")
+
+
+def _zip_members(url):
+    import zipfile
+    z = zipfile.ZipFile(HTTPRangeFile(url))
+    return z, z.infolist()
+
+
+def fetch(data: Path, subject: str, list_only=False, zip_node=None):
+    """THINGS-EEG2 on OSF packs each subject into zips in different components. List them
+    (with component titles and, via HTTP range reads, their contents) and extract only the
+    continuous raw_eeg_{training,test}.npy files of the chosen zip."""
+    import zipfile
     idx = osf_index(data / "osf_index.json")
     sub = int(subject)
-    want = [re.compile(r"image_metadata\.npy$")]
-    for p in parts:
-        want.append(re.compile(rf"raw_data/sub-0?{sub:02d}/ses-0?\d/raw_eeg_{p}\.npy$"))
-    hits = [f for f in idx if any(w.search(f["path"]) for w in want)]
-    if list_only or not hits:
-        rel = [f for f in idx if re.search(rf"sub-0?{sub:02d}|image_metadata|raw", f["path"])]
-        print(f"  {len(idx)} files on OSF; {len(rel)} relevant names:")
-        for f in rel[:60]:
-            print(f"    {f['path']}  ({(f['size'] or 0) / 1e9:.2f} GB)")
-        if not hits:
-            raise SystemExit("Expected raw_eeg_*.npy not found under that name. If raw data is zipped, "
-                             "download it by hand into data/things-eeg2/raw_data/sub-XX/ses-0Y/.")
+    meta = [f for f in idx if f["path"].endswith("image_metadata.npy")]
+    zips = [f for f in idx if re.search(rf"(^|/)sub-0?{sub:02d}(__[^/]*)?\.zip$", f["path"])]
+    titles = node_titles(data, sorted({f["node"] for f in zips + meta}))
+    found = []
+    print(f"  {len(zips)} zips for sub-{sub:02d}:")
+    for f in zips:
+        line = f"    node {f['node']} '{titles[f['node']]}'  {f['path']}  {(f['size'] or 0) / 1e9:.2f} GB"
+        try:
+            _, members = _zip_members(f["url"])
+            raw = [m for m in members if RAW_MEMBER.search(m.filename)]
+            names = [m.filename for m in members]
+            print(line + f"  -> {len(members)} files, {len(raw)} raw_eeg_*.npy")
+            for nm in (names[:4] + (["..."] if len(names) > 4 else [])):
+                print(f"         {nm}")
+            if raw:
+                found.append(f)
+        except Exception as e:  # noqa: BLE001
+            print(line + f"  -> could not peek inside ({e})")
+    for f in meta:
+        print(f"    node {f['node']} '{titles.get(f['node'], '?')}'  {f['path']}")
+    if list_only:
         return
-    for f in hits:
-        rel = f["path"].lstrip("/")
-        rel = rel[rel.index("raw_data"):] if "raw_data" in rel else Path(rel).name
-        get_file(f["url"], data / rel)
+    if zip_node:
+        found = [f for f in zips if f["node"] == zip_node]
+    if len(found) != 1:
+        raise SystemExit("Could not pick one zip holding raw_eeg_*.npy automatically. Rerun with "
+                         "--zip-node NODE from the list above (or extract by hand into "
+                         f"{data / 'raw_data' / f'sub-{sub:02d}'}/ses-0Y/).")
+    f = found[0]
+    if meta:
+        get_file(meta[0]["url"], data / "image_metadata.npy")
+    print(f"  extracting from node {f['node']} '{titles[f['node']]}' {f['path']}")
+    try:
+        z, members = _zip_members(f["url"])
+    except Exception as e:  # noqa: BLE001
+        print(f"  range reads failed ({e}); downloading the whole zip instead")
+        local = data / "zips" / f"{f['node']}_{Path(f['path']).name}"
+        get_file(f["url"], local)
+        z = zipfile.ZipFile(local)
+        members = z.infolist()
+    for m in members:
+        if not RAW_MEMBER.search(m.filename):
+            continue
+        ses = re.search(r"ses-0?(\d+)", m.filename)
+        if not ses:
+            print("    skipping (no session in path):", m.filename)
+            continue
+        dst = data / "raw_data" / f"sub-{sub:02d}" / f"ses-{int(ses.group(1)):02d}" / Path(m.filename).name
+        if dst.exists() and dst.stat().st_size == m.file_size:
+            print("    [have]", dst)
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        part = dst.with_suffix(".part")
+        with z.open(m) as src, part.open("wb") as out:
+            done = 0
+            while True:
+                b = src.read(8 << 20)
+                if not b:
+                    break
+                out.write(b)
+                done += len(b)
+                print(f"\r    {m.filename}: {done / 1e9:.2f}/{m.file_size / 1e9:.2f} GB", end="", flush=True)
+        part.replace(dst)
+        print()
 
 
 # ------------------------------------------------------------------ labels
