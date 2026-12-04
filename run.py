@@ -62,7 +62,7 @@ def fit(x, y, method="ridge", alpha=1.0):
 def ranks(scores, target):
     correct = scores[np.arange(len(target)), target]
     # pessimistic ties, avoiding false perfect retrieval
-    return 1 + (scores > correct[:, None]).sum(1) + (scores == correct[:, None]).sum(1) - 1
+    return (scores >= correct[:, None]).sum(1)
 
 
 def metrics(r):
@@ -215,12 +215,17 @@ def extract(a):
             print("[cached]",s,flush=True)
             continue
         p=stem(a,s)
-        raw=mne.io.read_raw_brainvision(p.with_name(p.name+"_eeg.vhdr"),preload=True,verbose="ERROR")
+        raw=mne.io.read_raw_brainvision(p.with_name(p.name+"_eeg.vhdr"),preload=False,verbose="ERROR")
         d=events(a,s)
         d["seconds"]=event_seconds(d,raw,a.onset)
         # Published feature extractor handles montage, units and continuous preprocessing.
-        inp=fe(raw,return_tensors="pt")["input_values"].cpu().float()
-        del raw
+        batch=fe(raw,return_tensors="pt")
+        mask=batch["site_mask"].cpu().numpy()
+        if int(mask.sum()) < 5:
+            raise ValueError(f"Only {mask.sum()} recognized EEG sites; inspect channel names: {raw.ch_names}")
+        print(f"[montage {s}] {mask.sum()}/41 sites",flush=True)
+        inp=batch["input_values"].cpu().float()
+        del raw,batch
         if inp.ndim!=3 or inp.shape[:2]!=(1,41):
             raise ValueError(f"Unexpected EEG shape {inp.shape}")
         data=inp[0].numpy()
@@ -277,7 +282,7 @@ def load_lm(a):
     from transformers import AutoTokenizer,AutoModelForCausalLM
     device="cuda" if torch.cuda.is_available() else "cpu"
     tok=AutoTokenizer.from_pretrained(a.lm)
-    dtype=torch.float16 if device=="cuda" else torch.float32
+    dtype=(torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if device=="cuda" else torch.float32
     lm=AutoModelForCausalLM.from_pretrained(a.lm,torch_dtype=dtype).eval().to(device)
     lm.requires_grad_(False)
     prompt=tok(PROMPT,return_tensors="pt",add_special_tokens=False).input_ids.to(device)
@@ -320,7 +325,7 @@ def lens(a):
     finally:
         handle.remove()
     np.savez_compressed(a.out/"lens.npz",words=words,ids=ids,J=np.stack(rows),
-                        layer=a.lm_layer,model=a.lm,prompt=PROMPT)
+                        layer=a.lm_layer,model=a.lm,prompt=PROMPT,revision=str(getattr(lm.config,"_commit_hash","unknown")))
     print("[saved] lens.npz",flush=True)
 
 
@@ -400,6 +405,8 @@ def steer(a):
     r=rng(a)
     shuffled=[fit(train[tr],y[r.permutation(tr)])(ev[te])-mu for _ in range(a.steer_nulls)]
     torch,tok,lm,prompt=load_lm(a)
+    if str(l["revision"])!=str(getattr(lm.config,"_commit_hash","unknown")):
+        raise ValueError("Qwen revision changed; rerun lens")
     candidate=torch.as_tensor(e["ids"][te],device=prompt.device)
     captured={}
     def cap(m,args,out):
@@ -439,9 +446,72 @@ def steer(a):
     print("[steer]",result["mapped"]["delta"],"oracle",result["oracle"]["delta"],flush=True)
 
 
+
+def state(a):
+    """Native activation transplant: a real text state is the oracle, never the EEG input."""
+    e,l,tr,te=inputs(a)
+    train=e[a.arm][:-1].mean(0).astype(float)
+    ev=e[a.arm][-1].astype(float)
+    torch,tok,lm,_=load_lm(a)
+    prefix=tok.encode("Concept:",add_special_tokens=False)
+    suffix=tok.encode("\\nThe concept is",add_special_tokens=False)
+    placeholder=tok.encode(" something",add_special_tokens=False)
+    if len(placeholder)!=1:
+        raise ValueError("Choose a one-token placeholder")
+    pos=len(prefix)
+    device=next(lm.parameters()).device
+    def prompts(ids):
+        return torch.tensor([prefix+[int(i)]+suffix for i in ids],device=device)
+    neutral=prompts(placeholder)
+    captured=[]
+    def capture(m,args,out):
+        captured.append(tensor(out)[:,pos].detach().float().cpu().numpy())
+    h=block(lm,a).register_forward_hook(capture)
+    try:
+        with torch.inference_mode():
+            for i in range(0,len(e["ids"]),a.batch):
+                lm(prompts(e["ids"][i:i+a.batch]),use_cache=False)
+    finally:
+        h.remove()
+    native=np.concatenate(captured)
+    pred=fit(train[tr],native[tr])(ev[te])
+    r=rng(a)
+    sh=[fit(train[tr],native[r.permutation(tr)])(ev[te]) for _ in range(a.steer_nulls)]
+    cand=torch.as_tensor(e["ids"][te],device=device)
+    with torch.inference_mode():
+        baseline=lm(neutral,use_cache=False).logits[0,-1,cand].float().cpu().numpy()
+    def measure(v):
+        scores=[]; top=[]
+        with torch.inference_mode():
+            for i in range(0,len(v),a.batch):
+                z=torch.as_tensor(v[i:i+a.batch],device=device)
+                def patch(m,args,out):
+                    out2=tensor(out).clone()
+                    out2[:,pos]=z.to(out2.dtype)
+                    return replace(out,out2)
+                h=block(lm,a).register_forward_hook(patch)
+                try:
+                    logits=lm(neutral.expand(len(z),-1),use_cache=False).logits[:,-1].float()
+                    scores.append(logits[:,cand].cpu().numpy())
+                    top.extend([tok.decode([int(j)]) for j in logits.argmax(-1)])
+                finally:
+                    h.remove()
+        absolute=np.concatenate(scores)
+        delta=absolute-baseline
+        idx=np.arange(len(delta))
+        return dict(absolute=metrics(ranks(absolute,idx)),delta=metrics(ranks(delta,idx)),
+                    top_full_vocab=top)
+    result=dict(arm=a.arm,layer=a.lm_layer,words=e["words"][te].tolist(),
+                test_subject=str(e["subjects"][-1]),
+                no_patch=metrics(ranks(np.broadcast_to(baseline,(len(te),len(te))),np.arange(len(te)))),
+                mapped=measure(pred),oracle=measure(native[te]),shuffled=[measure(v) for v in sh])
+    save_json(a.out/"state.json",result)
+    print("[state]",result["mapped"]["absolute"],"oracle",result["oracle"]["absolute"],flush=True)
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("stage",choices=["smoke","download","extract","lens","analyze","steer","all"])
+    p.add_argument("stage",choices=["smoke","download","extract","lens","analyze","steer","state","all"])
     p.add_argument("--data",type=Path,default=Path("data/ds003825"))
     p.add_argument("--out",type=Path,default=Path("runs"))
     p.add_argument("--subjects",default="01,02,03")
@@ -468,7 +538,7 @@ def main():
         p.error("Positive counts required")
     a.out.mkdir(parents=True,exist_ok=True)
     if a.stage=="all":
-        for fn in (smoke,download,extract,lens,analyze,steer): fn(a)
+        for fn in (smoke,download,extract,lens,analyze,steer,state): fn(a)
     else:
         globals()[a.stage](a)
 
