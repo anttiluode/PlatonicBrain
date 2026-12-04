@@ -60,6 +60,8 @@ def fit(x, y, method="ridge", alpha=1.0):
 
 
 def ranks(scores, target):
+    if not np.isfinite(scores).all():
+        raise ValueError("Nonfinite scores")
     correct = scores[np.arange(len(target)), target]
     # pessimistic ties, avoiding false perfect retrieval
     return (scores >= correct[:, None]).sum(1)
@@ -203,7 +205,7 @@ def extract(a):
     model=AutoModel.from_pretrained(a.encoder,trust_remote_code=True,revision=a.encoder_revision).eval().to(device)
     model.requires_grad_(False)
     config=dict(words=words.tolist(),ids=ids.tolist(),subjects=a.subjects,trials=a.trials,seed=a.seed,
-                encoder=a.encoder,revision=getattr(model.config,"_commit_hash",None),requested_revision=a.encoder_revision,
+                encoder=a.encoder,revision=getattr(model.config,"_commit_hash",None),requested_revision=a.encoder_revision,cache_version=2,
                 onset=a.onset,window_seconds=2.0,layers=list(LAYERS))
     stamp=hashlib.sha256(json.dumps(config,sort_keys=True).encode()).hexdigest()[:16]
     all_subjects=[]
@@ -241,7 +243,7 @@ def extract(a):
             for c in r.choice(centers,a.trials,replace=False):
                 rows.append((ci,int(c)))
         # Save only aggregated per-concept vectors, keeping subjects independent.
-        sums={}; counts=np.zeros(len(words),int)
+        sums={}; individual={}; counts=np.zeros(len(words),int)
         for start in range(0,len(rows),a.batch):
             b=rows[start:start+a.batch]
             ci=np.array([v[0] for v in b])
@@ -265,10 +267,12 @@ def extract(a):
                 if k not in sums:
                     sums[k]=np.zeros((len(words),v.shape[-1]),np.float64)
                 np.add.at(sums[k],ci,v)
+                individual.setdefault(k,[]).append(v.astype(np.float32))
             np.add.at(counts,ci,1)
             if start%(a.batch*20)==0:
                 print(f"[EEG {s}] {start}/{len(rows)}",flush=True)
         agg={k:(v/counts[:,None]).astype(np.float32) for k,v in sums.items()}
+        agg.update({"trials_"+k:np.concatenate(v).reshape(len(words),a.trials,-1) for k,v in individual.items()})
         np.savez_compressed(cache,**agg)
         all_subjects.append(agg)
         print("[saved]",cache,flush=True)
@@ -355,7 +359,7 @@ def analyze(a):
                 train_words=e["words"][tr].tolist(),test_words=e["words"][te].tolist(),
                 candidate_count=len(te),null_repeats=a.permutations,arms={})
     for key in e.files:
-        if key in ("words","ids","subjects"): continue
+        if key in ("words","ids","subjects") or key.startswith("trials_"): continue
         train=e[key][:-1].mean(0).astype(float)
         ev=e[key][-1].astype(float)
         gx,gy=gram(ev[te]),gram(y[te])
@@ -374,7 +378,13 @@ def analyze(a):
                 return metrics(ranks(unit(pred)@unit(target).T,np.arange(len(te))))
             real=evaluate(y[tr])
             sh=[evaluate(y[r.permutation(tr)]) for _ in range(a.permutations)]
-            arm[method]=dict(real=real,shuffled_top1=float(np.mean([m["top1"] for m in sh])),
+            trial_key="trials_"+key
+            trial_metrics=None
+            if trial_key in e.files:
+                individual=e[trial_key][-1,te].astype(float)
+                trial_pred=fit(train[tr],y[tr],method)(individual.reshape(-1,individual.shape[-1]))-y[tr].mean(0)
+                trial_metrics=metrics(ranks(unit(trial_pred)@unit(target).T,np.repeat(np.arange(len(te)),individual.shape[1])))
+            arm[method]=dict(real=real,single_trial=trial_metrics,shuffled_top1=float(np.mean([m["top1"] for m in sh])),
                              shuffled_median_rank=float(np.mean([m["median_rank"] for m in sh])),
                              top1_p=(1+sum(m["top1"]>=real["top1"] for m in sh))/(1+len(sh)))
         if a.senses:
@@ -454,7 +464,7 @@ def state(a):
     ev=e[a.arm][-1].astype(float)
     torch,tok,lm,_=load_lm(a)
     prefix=tok.encode("Concept:",add_special_tokens=False)
-    suffix=tok.encode("\\nThe concept is",add_special_tokens=False)
+    suffix=tok.encode("\nThe concept is",add_special_tokens=False)
     placeholder=tok.encode(" something",add_special_tokens=False)
     if len(placeholder)!=1:
         raise ValueError("Choose a one-token placeholder")
