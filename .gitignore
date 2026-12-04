@@ -4,3 +4,7 @@ __pycache__/
 *.pyc
 .venv/
 *.part
+runs_registers/**/*.npy
+runs_registers/**/*.npz
+runs_registers/**/*.pt
+runs_registers/**/osf_index.json

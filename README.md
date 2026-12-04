@@ -50,3 +50,60 @@ D. Native state transplant: fit EEG features to Qwen's own hidden activation at 
 Predictions written before running: frozen EEG may beat shuffled alignment; raw signals may be competitive; held-out people are likely difficult; geometry may be stronger for broad kinds than exact words; native Qwen directions should provide a stronger steering ceiling. Negative outcomes count. No claim of a result before real data runs.
 
 Outputs: runs/eeg.npz, runs/lens.npz, runs/analysis.json, runs/steer.json, runs/state.json. Synthetic smoke test is an algebra check only, never an EEG result. See --help for options. Use a fresh --out directory when changing conditions; extraction is resumable at subject granularity and checks cache settings. No raw EEG or model weights should be committed.
+
+---
+
+# Stage 2: register heads on the encoder, then J-space (`brain_registers.py`)
+
+4 December 2026, evening. Run 1 above stays exactly as it was: a clean negative. Stage 2 answers its two likeliest causes.
+- **The EEG side had no semantic readout.** The paper's rule is that J-space needs one. Self-supervised V-JEPA 2 gained a J-space through a small trained attention classifier; DINOv2 with a linear probe did not.
+- **There was far too little data per concept.** Run 1 had 8 trials of 10 Hz RSVP per concept, and the map was fitted on 60 anchors.
+
+The design follows Sabi's Brain-LLM, reviewed by Sol and Astra:
+- Learned **query registers** read the frozen encoder.
+- Each register is one attention query with its own target: **identity** (concept), **category** and **kingdom**.
+- Category and kingdom come from WordNet, so no language model touches the labels.
+
+Classification is only the fuel gauge. Causal J-space transfer is the experiment.
+
+**Data.** [THINGS-EEG2](https://osf.io/3jk45/) raw recordings (Gifford et al. 2022): 63 channels at 1 kHz and 5 Hz RSVP.
+- Training set: 1,654 concepts × 10 images × 4 repetitions.
+- Test set: 200 unseen concepts × 80 repetitions.
+
+The encoder runs over overlapping 12 s chunks, its natural crop length. Each image's 0–800 ms frames are cut from the continuous output.
+
+**Splits.**
+- Images 9 and 10 of every training concept are held out, with all their repetitions on the test side.
+- The J-lens and steering use the *test* recordings: unseen concepts, disjoint chunks.
+- Transfer concepts are split stem-disjoint.
+
+| stage | what it does |
+|---|---|
+| `fetch` | Walks OSF project 3jk45 and downloads `raw_data/sub-XX/ses-0Y/raw_eeg_{training,test}.npy` + `image_metadata.npy`. `--list` shows what OSF actually has. |
+| `encode` | Frozen encoder over each recording. Per trial it saves the read-layer frames for the **real** encoder and a **random-layer** control, plus raw-EEG features. It also saves the 120 Hz input for later reruns. |
+| `train` | Trains **independent registers** (queries never see each other) and, with `--mix`, the **mixing arm** (self-attention among register tokens, the artificial "parietal" mixer). Baselines: **linear probe**, **raw-EEG linear**, **random-encoder registers**. Saves register activations before the heads. Bonus: category/kingdom on the 200 *unseen* test concepts, with 80 repetitions averaged. |
+| `lens` | J-lens through each head into encoder layer `--lens-layer` (default 8; heads read layer 12). **Self-steering fuel gauge** per register: top-1, relative logit change, and side effects vs the first-order prediction and a shuffled control. The identity register must pass before transfer runs. |
+| `transfer` | Identity-register J-space vs the language model's **validated context-averaged J-lens** from [FinnishEnglishPlatonicAlignment](https://github.com/anttiluode/FinnishEnglishPlatonicAlignment) (Pythia-410M, run `runs/default`). Map-free kernels (with probe, random-encoder and static-head-row controls), then held-out causal steering **both ways**: EEG→LM and LM→EEG. Each direction is compared against rotation / whitened / ridge / shuffled / random, and EEG→LM also against the probe and random-encoder rotations. |
+| `report` | `runs_registers/<name>/sub-XX/REPORT.md` |
+
+```
+python brain_registers.py fetch  --subject 01 --list     (see what is there first)
+python brain_registers.py fetch  --subject 01
+python brain_registers.py encode --subject 01 --trust-remote-code
+python brain_registers.py train  --subject 01 --mix
+python brain_registers.py lens   --subject 01 --trust-remote-code
+python brain_registers.py transfer --subject 01 --trust-remote-code --fepa ..\FinnishEnglishPlatonicAlignment
+python brain_registers.py report --subject 01
+```
+
+**Verified offline, with a synthetic world.** `tests/fake_world.sh` builds fake RSVP EEG and runs every stage through a fake encoder with the real encoder's interface, against the toy language model of FinnishEnglishPlatonicAlignment.
+- **Planted world** (each concept's EEG pattern is a random linear image of the toy LM's J-vector):
+  - register J-space vs LM: CKA 0.44–0.46 (null 0.05);
+  - held-out transfer, top-1 among 40: EEG→LM 25–50% and LM→EEG 12–38%, against 0% for shuffled rotations.
+- **Unplanted world** (random patterns): identity decodes at 94% and the fuel gauge passes, yet CKA is ≈0 and transfer is 0%. **Training on labels does not manufacture alignment.**
+- **Design catch from the planted control.** Heads with a 2-layer MLP decode just as well but flatten class geometry: planted CKA 0.04 vs 0.45 without the MLP. The default head is therefore attention pooling → linear (`--mlp` restores the MLP).
+
+**Not verified.**
+- My sandbox cannot reach OSF or Hugging Face, so the OSF walker, the raw file layout and the real encoder have never been exercised here.
+- `encode` prints sites found and median amplitude per recording; check those first.
+- Expect several GB of raw data per subject.
