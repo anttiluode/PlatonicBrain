@@ -1,0 +1,334 @@
+{
+  "train_subjects": [
+    "01"
+  ],
+  "test_subject": "02",
+  "train_words": [
+    "beetle",
+    "blouse",
+    "board",
+    "bone",
+    "chair",
+    "comb",
+    "dial",
+    "fungus",
+    "granite",
+    "gyro",
+    "hamburger",
+    "hinge",
+    "hip",
+    "lamb",
+    "lid",
+    "marker",
+    "microscope",
+    "peach",
+    "pen",
+    "printer",
+    "rice",
+    "sand",
+    "shelf",
+    "speaker",
+    "spur",
+    "staple",
+    "switch",
+    "thread",
+    "toy",
+    "weed"
+  ],
+  "test_words": [
+    "book",
+    "bumper",
+    "chips",
+    "hood",
+    "leash",
+    "rake",
+    "sewage",
+    "squirrel",
+    "vacuum",
+    "zipper"
+  ],
+  "candidate_count": 10,
+  "null_repeats": 99,
+  "arms": {
+    "ubm_1s": {
+      "gram": 0.016426359582485596,
+      "gram_null_mean": 0.00623103651241592,
+      "gram_p": 0.44,
+      "ridge": {
+        "real": {
+          "top1": 0.1,
+          "top5": 0.5,
+          "median_rank": 5.0
+        },
+        "single_trial": {
+          "top1": 0.125,
+          "top5": 0.6,
+          "median_rank": 5.0
+        },
+        "shuffled_top1": 0.10101010101010101,
+        "shuffled_median_rank": 5.4646464646464645,
+        "top1_p": 0.83
+      },
+      "procrustes": {
+        "real": {
+          "top1": 0.0,
+          "top5": 0.5,
+          "median_rank": 5.5
+        },
+        "single_trial": {
+          "top1": 0.1,
+          "top5": 0.45,
+          "median_rank": 6.5
+        },
+        "shuffled_top1": 0.0929292929292929,
+        "shuffled_median_rank": 5.606060606060606,
+        "top1_p": 1.0
+      }
+    },
+    "raw_1s": {
+      "gram": -0.032337611304796746,
+      "gram_null_mean": 0.0163188502072477,
+      "gram_p": 0.62,
+      "ridge": {
+        "real": {
+          "top1": 0.1,
+          "top5": 0.2,
+          "median_rank": 8.0
+        },
+        "single_trial": {
+          "top1": 0.025,
+          "top5": 0.4,
+          "median_rank": 7.0
+        },
+        "shuffled_top1": 0.10404040404040404,
+        "shuffled_median_rank": 5.570707070707071,
+        "top1_p": 0.79
+      },
+      "procrustes": {
+        "real": {
+          "top1": 0.1,
+          "top5": 0.2,
+          "median_rank": 8.5
+        },
+        "single_trial": {
+          "top1": 0.075,
+          "top5": 0.35,
+          "median_rank": 7.0
+        },
+        "shuffled_top1": 0.10101010101010101,
+        "shuffled_median_rank": 5.474747474747475,
+        "top1_p": 0.69
+      }
+    },
+    "pre_ubm_1s": {
+      "gram": -0.028271262056636978,
+      "gram_null_mean": -0.034146313991475115,
+      "gram_p": 0.47,
+      "ridge": {
+        "real": {
+          "top1": 0.1,
+          "top5": 0.4,
+          "median_rank": 6.0
+        },
+        "single_trial": {
+          "top1": 0.075,
+          "top5": 0.5,
+          "median_rank": 5.5
+        },
+        "shuffled_top1": 0.10404040404040403,
+        "shuffled_median_rank": 5.358585858585859,
+        "top1_p": 0.82
+      },
+      "procrustes": {
+        "real": {
+          "top1": 0.1,
+          "top5": 0.3,
+          "median_rank": 8.0
+        },
+        "single_trial": {
+          "top1": 0.125,
+          "top5": 0.45,
+          "median_rank": 6.5
+        },
+        "shuffled_top1": 0.09595959595959594,
+        "shuffled_median_rank": 5.58080808080808,
+        "top1_p": 0.74
+      }
+    },
+    "pre_raw_1s": {
+      "gram": 0.2500320625236881,
+      "gram_null_mean": -0.012197789395454219,
+      "gram_p": 0.04,
+      "ridge": {
+        "real": {
+          "top1": 0.1,
+          "top5": 0.6,
+          "median_rank": 4.5
+        },
+        "single_trial": {
+          "top1": 0.1,
+          "top5": 0.45,
+          "median_rank": 6.0
+        },
+        "shuffled_top1": 0.09898989898989902,
+        "shuffled_median_rank": 5.398989898989899,
+        "top1_p": 0.66
+      },
+      "procrustes": {
+        "real": {
+          "top1": 0.1,
+          "top5": 0.6,
+          "median_rank": 4.5
+        },
+        "single_trial": {
+          "top1": 0.075,
+          "top5": 0.55,
+          "median_rank": 5.0
+        },
+        "shuffled_top1": 0.11414141414141415,
+        "shuffled_median_rank": 5.651515151515151,
+        "top1_p": 0.74
+      }
+    },
+    "ubm_8s": {
+      "gram": -0.14564340639215978,
+      "gram_null_mean": -0.01420335316129008,
+      "gram_p": 0.84,
+      "ridge": {
+        "real": {
+          "top1": 0.1,
+          "top5": 0.5,
+          "median_rank": 5.5
+        },
+        "single_trial": {
+          "top1": 0.1,
+          "top5": 0.475,
+          "median_rank": 6.0
+        },
+        "shuffled_top1": 0.09898989898989898,
+        "shuffled_median_rank": 5.48989898989899,
+        "top1_p": 0.84
+      },
+      "procrustes": {
+        "real": {
+          "top1": 0.0,
+          "top5": 0.5,
+          "median_rank": 5.0
+        },
+        "single_trial": {
+          "top1": 0.15,
+          "top5": 0.525,
+          "median_rank": 5.0
+        },
+        "shuffled_top1": 0.10404040404040403,
+        "shuffled_median_rank": 5.348484848484849,
+        "top1_p": 1.0
+      }
+    },
+    "raw_8s": {
+      "gram": -0.032337611304796746,
+      "gram_null_mean": -0.0028814000492918945,
+      "gram_p": 0.55,
+      "ridge": {
+        "real": {
+          "top1": 0.1,
+          "top5": 0.2,
+          "median_rank": 8.0
+        },
+        "single_trial": {
+          "top1": 0.025,
+          "top5": 0.4,
+          "median_rank": 7.0
+        },
+        "shuffled_top1": 0.10606060606060606,
+        "shuffled_median_rank": 5.651515151515151,
+        "top1_p": 0.71
+      },
+      "procrustes": {
+        "real": {
+          "top1": 0.1,
+          "top5": 0.2,
+          "median_rank": 8.5
+        },
+        "single_trial": {
+          "top1": 0.075,
+          "top5": 0.35,
+          "median_rank": 7.0
+        },
+        "shuffled_top1": 0.09191919191919193,
+        "shuffled_median_rank": 5.398989898989899,
+        "top1_p": 0.69
+      }
+    },
+    "pre_ubm_8s": {
+      "gram": -0.1700888523601213,
+      "gram_null_mean": -0.008582375363901738,
+      "gram_p": 0.93,
+      "ridge": {
+        "real": {
+          "top1": 0.0,
+          "top5": 0.5,
+          "median_rank": 5.0
+        },
+        "single_trial": {
+          "top1": 0.15,
+          "top5": 0.525,
+          "median_rank": 5.0
+        },
+        "shuffled_top1": 0.10303030303030303,
+        "shuffled_median_rank": 5.378787878787879,
+        "top1_p": 1.0
+      },
+      "procrustes": {
+        "real": {
+          "top1": 0.2,
+          "top5": 0.5,
+          "median_rank": 5.5
+        },
+        "single_trial": {
+          "top1": 0.175,
+          "top5": 0.525,
+          "median_rank": 5.0
+        },
+        "shuffled_top1": 0.10303030303030303,
+        "shuffled_median_rank": 5.545454545454546,
+        "top1_p": 0.14
+      }
+    },
+    "pre_raw_8s": {
+      "gram": 0.2500320625236881,
+      "gram_null_mean": 0.005471338769215837,
+      "gram_p": 0.11,
+      "ridge": {
+        "real": {
+          "top1": 0.1,
+          "top5": 0.6,
+          "median_rank": 4.5
+        },
+        "single_trial": {
+          "top1": 0.1,
+          "top5": 0.45,
+          "median_rank": 6.0
+        },
+        "shuffled_top1": 0.1101010101010101,
+        "shuffled_median_rank": 5.459595959595959,
+        "top1_p": 0.69
+      },
+      "procrustes": {
+        "real": {
+          "top1": 0.1,
+          "top5": 0.6,
+          "median_rank": 4.5
+        },
+        "single_trial": {
+          "top1": 0.075,
+          "top5": 0.55,
+          "median_rank": 5.0
+        },
+        "shuffled_top1": 0.10606060606060606,
+        "shuffled_median_rank": 5.671717171717172,
+        "top1_p": 0.73
+      }
+    }
+  }
+}
