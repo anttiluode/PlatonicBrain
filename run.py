@@ -407,6 +407,8 @@ def analyze(a):
 def steer(a):
     e,l,tr,te=inputs(a)
     y=l["J"].astype(float)
+    if a.arm not in e.files or a.arm in ("words","ids","subjects") or a.arm.startswith("trials_"):
+        raise ValueError(f"Unknown feature arm {a.arm}; available: {e.files}")
     train=e[a.arm][:-1].mean(0).astype(float)
     ev=e[a.arm][-1].astype(float)
     # Center target directions using only train concepts, preserving discriminative residue.
@@ -460,6 +462,8 @@ def steer(a):
 def state(a):
     """Native activation transplant: a real text state is the oracle, never the EEG input."""
     e,l,tr,te=inputs(a)
+    if a.arm not in e.files or a.arm in ("words","ids","subjects") or a.arm.startswith("trials_"):
+        raise ValueError(f"Unknown feature arm {a.arm}; available: {e.files}")
     train=e[a.arm][:-1].mean(0).astype(float)
     ev=e[a.arm][-1].astype(float)
     torch,tok,lm,_=load_lm(a)
@@ -539,7 +543,7 @@ def main():
     p.add_argument("--permutations",type=int,default=99)
     p.add_argument("--steer-nulls",type=int,default=5)
     p.add_argument("--gain",type=float,default=.15)
-    p.add_argument("--arm",default="L12",choices=["raw","pre_raw"]+[prefix+f"L{i}" for prefix in ("","pre_") for i in LAYERS])
+    p.add_argument("--arm",default="L12",help="Feature key in eeg.npz (e.g. L12, ubm_1s, ubm_8s)")
     a=p.parse_args()
     a.subjects=[s.strip().zfill(2) for s in a.subjects.split(",")]
     if len(set(a.subjects))!=len(a.subjects) or len(a.subjects)<2:
@@ -554,3 +558,4 @@ def main():
 
 if __name__=="__main__":
     main()
+

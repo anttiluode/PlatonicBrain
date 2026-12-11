@@ -6,6 +6,77 @@
 
 Sabi's published system trains query registers and an LLM adapter. Here we first keep both the public Neuralace EEG encoder and Qwen frozen, and ask whether a simple map generalizes to concepts and people absent from its fit. This is a research prototype, not a mind-reading product.
 
+## Stage 3 — Universal Brain Model (11 December 2026)
+
+Meta's [Universal Brain Model](https://github.com/facebookresearch/universal-brain)
+is a public pretrained encoder for five brain-recording modalities. This stage uses
+its released EEG encoder, **not** the separate [brain perception decoder](https://github.com/facebookresearch/brain-perception-decoder).
+The two frozen models now meet at the existing Qwen Jacobian lens rather than
+through a trained language decoder. Qwen's layer 15 is the same block-output
+depth used as the frame source in the LilBuddy family of experiments.
+
+### Run with the EEG already downloaded for Stage 1
+
+Use the existing CUDA PyTorch environment; the official UBM package requires
+Python 3.12+. Its dependency compatibility with your particular Windows/Python
+3.13 environment has not been tested here. If needed, use a separate Python 3.12
+environment and preserve your CUDA-enabled PyTorch install. UBM downloads its
+released checkpoint on first use (noncommercial weights).
+
+```powershell
+git pull
+python3.13 -m pip install universal-brain
+python3.13 ubm.py smoke
+python3.13 ubm.py extract --subjects 01,02 --size tiny --batch 4
+python3.13 run.py lens --out runs/ubm --lm-layer 15
+python3.13 run.py analyze --out runs/ubm --lm-layer 15
+python3.13 run.py steer --out runs/ubm --lm-layer 15 --arm ubm_1s --batch 4
+```
+
+For a quick first real run, add `--concepts 40 --trials 4` to extraction.
+For only one duration, pass `--windows 1` or `--windows 8` (use a different
+`--out` for alternative runs). Lower `--batch 1` if VRAM is tight.
+If data are missing, download with `python3.13 run.py download --subjects 01,02`.
+Use `--senses ../PlatonicSense/runs/senses.npz` on both extraction and analysis
+if that archive exists. This intersects vocabulary and compares brain geometry
+with the language, visual and auditory concept geometries already measured there.
+
+### What is being tested
+
+* Match exactly the same event trials across the short (1 s, supported by the
+  official UBM EEG tutorial) and standard 8 s windows, ending at +0.75 s after
+  each event. Use equal-duration controls ending at -0.25 s. Raw time-bin
+  features from the processor provide an additional reference arm.
+* Pool every UBM token into a single vector. Does the longer, blurrier field
+  carry specific concepts or only broad similarities? Test each duration separately
+  against held-out concept names **and** a held-out participant, not a random trial split.
+* Compare unaligned centered concept Gram matrices, reduced-rank rotation and
+  ridge maps; report shuffled mappings and single-trial retrieval. Chance top-1
+  is 1 / candidate count. Use `analysis.json` to choose a promising arm.
+* Inject the mapped EEG direction into frozen Qwen and measure target-word
+  logit changes against shuffled directions and a text-side oracle.
+  This is an intervention at a fixed depth, not yet LilBuddy's later-channel
+  rotation or an online BCI. No generated EEG labels are written into the prompt.
+
+Outputs: `runs/ubm/eeg.npz`, `eeg_meta.json` (checkpoint revision, actual
+channel names, events and timing), `lens.npz`, `analysis.json`, `steer.json`.
+The original stages and their negative results stay intact.
+
+**Limits and status.** Synthetic adapter and compatible-analysis tests passed;
+no real UBM checkpoint or EEG was run in the development environment. The
+original RSVP paradigm shows a new image every ~100 ms; even 1 s windows contain
+responses to several stimuli and 8 s windows to many more. Pre-event controls
+are not blank rest and continuous filtering may mix time. Similarity could
+come from visual/stimulus supervision rather than independent emergence of a
+universal representation: UBM pretraining explicitly predicts pretrained
+stimulus features (language, vision and audio), and dataset overlap has not
+been ruled out. A result here is an alignment probe, not proof of mind reading,
+ephaptic coupling or consciousness. A null result on this dataset need not
+mean UBM cannot decode longer, isolated stimulus presentations. Stage 2's
+THINGS-EEG2 experiment is a better next dataset for that question.
+
+---
+
 ## Run on Windows / RTX 3060
 
 Use your existing CUDA-enabled PyTorch environment (Python 3.13 if your installed wheels support it).
