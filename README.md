@@ -15,15 +15,81 @@ The two frozen models now meet at the existing Qwen Jacobian lens rather than
 through a trained language decoder. Qwen's layer 15 is the same block-output
 depth used as the frame source in the LilBuddy family of experiments.
 
+### First real result — 11 December 2026: a clean negative at this scale
+
+[Analysis](runs/ubm/analysis.json) · [Steering](runs/ubm/steer.json) · [Run metadata](runs/ubm/eeg_meta.json)
+
+The complete extraction, Qwen lens, alignment and intervention ran on an RTX 3060
+under Python 3.13, UBM 0.1.1 and PyTorch 2.10.0+cu128. SDPA replaced packed Flash
+Attention in all 12 applicable layers; both subjects retained all 63 channels.
+The tiny checkpoint was pinned to `ff11aae548ba58e318f041e2aed581ee69f85383`.
+There were 40 concepts × 4 trials × 2 participants (320 events), each measured
+at both window lengths with matched pre-event controls. Alignment used 30
+concepts from subject 01; the 10 held-out concepts from subject 02 were the
+only test candidates (10% top-1 chance, 50% top-5 chance).
+Qwen's layer 15 supplied the J-directions.
+
+| Arm | Centered Gram r | Gram permutation p | Ridge top-1 | Shuffled top-1 | Single-trial top-1 | Ridge top-5 |
+|---|---:|---:|---:|---:|---:|---:|
+| UBM 1 s | +0.016 | .44 | 10% | 10.1% | 12.5% | 50% |
+| UBM 8 s | −0.146 | .84 | 10% | 9.9% | 10% | 50% |
+| Raw post-event | −0.032 | .62 | 10% | 10.4% | 2.5% | 20% |
+| Pre-event UBM 1 s | −0.028 | .47 | 10% | 10.4% | 7.5% | 40% |
+| Pre-event UBM 8 s | −0.170 | .93 | 0% | 10.3% | 15% | 50% |
+| Pre-event raw | +0.250 | .04 | 10% | 9.9% | 10% | 60% |
+
+Raw features are identical across the two window lengths by construction; the
+table uses their 1 s arm's permutation results. The duplicate 8 s raw control's
+independent null draws produced p=.55 post-event and p=.11 pre-event.
+The nominal p=.04 on pre-event raw is not robust across the independent Monte
+Carlo draws and multiple arms; importantly it is not evidence for the target
+stimulus. Ridge top-1 permutation p-values are .83 and .84 for the two post-event
+UBM arms; reduced-rank Procrustes gave 0/10 correct for both.
+The 1 s single-trial result is 5/40, only one above the four expected at chance;
+no single-trial significance claim is made.
+
+**Causal steering at Qwen layer 15** (UBM 1 s, gain 0.15, 10 candidates):
+
+| Direction | Top-1 by logit change | Mean target-relative logit gain |
+|---|---:|---:|
+| EEG-mapped | 10% | −0.015 nats |
+| Shuffled map (5 repeats, mean) | 6% | +0.033 nats |
+| Native Qwen J-direction oracle | 100% | +3.783 nats |
+
+The EEG direction moved Qwen's logits but did not move the correct concept
+preferentially. The oracle proves the intervention can work with an appropriate
+direction; it does not establish that the EEG input contains such a direction.
+The 1 s encoder improves raw median rank from 8 to 5, but remains close to
+chance (shuffled median rank 5.46), with no top-1 gain.
+
+**Conclusion.** Full-token mean pooling of this frozen EEG encoder, followed
+by a simple cross-person, cross-concept linear bridge, failed to recover
+specific concepts in Qwen J-space on this small RSVP test. Longer pooling did
+not help; the negative Gram does not establish an inverse geometry. This is
+consistent with losing event specificity through temporal averaging, not a
+demonstration that the encoder preserves a genre or broad frame. The dataset
+presents images roughly every 100 ms, and the 0.5 s UBM temporal patch is already
+much longer than a stimulus. The 8 s window contains many unrelated images.
+Only 30 training anchors, four trials per concept, one training subject and
+one held-out subject limit the test. This is not a verdict on UBM's published
+decoding capabilities or on the Platonic representation hypothesis.
+
+A stronger next test would first measure EEG-side concept/category decoding
+with event-locked features and a larger repeated-stimulus dataset, then compare
+local temporal-patch pooling with global pooling. Only after a reliable
+EEG-side readout should we test its J-space alignment and causal transfer.
+Validate on more subjects, and keep pre-event and shuffled controls.
+
 ### Run with the EEG already downloaded for Stage 1
 
 **Windows: use a separate virtual environment.** UBM 0.1.1 uses NeuralTrain
 0.5.0, which requires PyTorch >=2.10. Installing it globally can replace the
-CUDA PyTorch used by other projects. The RTX 3060 run successfully loaded the
-tiny checkpoint and preprocessed 63 channels under PyTorch 2.10 + CUDA 12.8,
-then failed because the Windows build omitted packed Flash Attention. The
-adapter now selects Meta's own per-sequence SDPA fallback on Windows (also
-available explicitly via `--attention sdpa`); CUDA remains enabled.
+CUDA PyTorch used by other projects. We confirmed the complete pipeline on
+Windows/Python 3.13 using the dedicated environment below. The tested Windows PyTorch build
+omits the packed Flash Attention kernel used by NeuralTrain's default path;
+the adapter selects Meta's own per-sequence SDPA fallback (also available
+explicitly via `--attention sdpa`), retaining CUDA. Leave the existing global
+PyTorch 2.7.1+cu118 installation used by LilBuddy and other projects alone.
 
 For a fresh environment (requires a suitable NVIDIA driver for CUDA 12.8):
 
@@ -35,20 +101,30 @@ python3.13 -m venv .venv-ubm
 .\.venv-ubm\Scripts\python.exe -m pip install universal-brain==0.1.1 -c ubm-constraints.txt
 ```
 
-If already installed, do not reinstall. Use the same environment for all steps:
+If already installed, do not reinstall. Check the environment before proceeding:
+
+```powershell
+.\.venv-ubm\Scripts\python.exe -c "import torch; from torch.nn.attention.varlen import varlen_attn; from universal_brain import load_encoder, load_processor; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
+```
+
+Expected: `2.10.0+cu128 12.8 True`. The variable-length attention API import is required by
+NeuralTrain even though the adapter uses SDPA for Windows inference.
+Use the same environment for all steps:
 
 ```powershell
 .\.venv-ubm\Scripts\python.exe ubm.py smoke
-.\.venv-ubm\Scripts\python.exe ubm.py extract --subjects 01,02 --size tiny --batch 4
+.\.venv-ubm\Scripts\python.exe ubm.py extract --subjects 01,02 --size tiny --batch 4 --concepts 40 --trials 4
 .\.venv-ubm\Scripts\python.exe run.py lens --out runs/ubm --lm-layer 15
 .\.venv-ubm\Scripts\python.exe run.py analyze --out runs/ubm --lm-layer 15
 .\.venv-ubm\Scripts\python.exe run.py steer --out runs/ubm --lm-layer 15 --arm ubm_1s --batch 4
 ```
 
-For a quick first real run, add `--concepts 40 --trials 4` to extraction.
+The commands reproduce the first real run (40 concepts, four trials). To run a
+larger experiment, adjust those counts and use a new `--out` throughout.
 For only one duration, pass `--windows 1` or `--windows 8` (use a different
 `--out` for alternative runs). Lower `--batch 1` if VRAM is tight.
-If data are missing, download with `python3.13 run.py download --subjects 01,02`.
+If data are missing, download with
+`.\.venv-ubm\Scripts\python.exe run.py download --subjects 01,02`.
 Use `--senses ../PlatonicSense/runs/senses.npz` on both extraction and analysis
 if that archive exists. This intersects vocabulary and compares brain geometry
 with the language, visual and auditory concept geometries already measured there.
@@ -74,11 +150,16 @@ Outputs: `runs/ubm/eeg.npz`, `eeg_meta.json` (checkpoint revision, actual
 channel names, events and timing), `lens.npz`, `analysis.json`, `steer.json`.
 The original stages and their negative results stay intact.
 
-**Limits and status.** Synthetic adapter and compatible-analysis tests passed;
-the local Windows run reached real EEG preprocessing and checkpoint loading, but
-packed Flash Attention failed on its first forward pass. The SDPA correction has
-passed a synthetic adapter test; actual EEG inference still needs a rerun. The
-original RSVP paradigm shows a new image every ~100 ms; even 1 s windows contain
+Upload only the small result summaries, not the environment, weights or EEG arrays:
+
+```powershell
+git add -f runs/ubm/eeg_meta.json runs/ubm/analysis.json runs/ubm/steer.json
+git status
+git commit -m "Stage 3: Universal Brain Model EEG alignment results"
+git push
+```
+
+**Limits.** The original RSVP paradigm shows a new image every ~100 ms; even 1 s windows contain
 responses to several stimuli and 8 s windows to many more. Pre-event controls
 are not blank rest and continuous filtering may mix time. Similarity could
 come from visual/stimulus supervision rather than independent emergence of a
@@ -91,9 +172,9 @@ THINGS-EEG2 experiment is a better next dataset for that question.
 
 ---
 
-## Run on Windows / RTX 3060
+## Stage 1 — Run on Windows / RTX 3060 (original Neuralace encoder)
 
-Use your existing CUDA-enabled PyTorch environment (Python 3.13 if your installed wheels support it).
+Stage 1 is separate from Stage 3 above. Use your existing CUDA-enabled PyTorch environment (Python 3.13 if your installed wheels support it).
     
     git clone https://github.com/anttiluode/PlatonicBrain
     cd PlatonicBrain
