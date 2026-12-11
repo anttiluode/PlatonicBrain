@@ -7,6 +7,7 @@ identical trials. Full-window mean pooling deliberately tests the blur hypothesi
 import argparse
 import importlib.metadata
 import json
+import sys
 from pathlib import Path
 import tempfile
 import numpy as np
@@ -110,6 +111,18 @@ def extract_subject(a, processor, encoder, subject, si, words):
     return pack(features, len(words), a.trials), metadata
 
 
+def disable_packed_flash(encoder, attention_type):
+    """Select NeuralTrain's existing per-sequence SDPA branch, not new weights."""
+    count = 0
+    for module in encoder.modules():
+        if isinstance(module, attention_type):
+            module.varlen = False
+            count += 1
+    if not count:
+        raise RuntimeError("No NeuralTrain Titan attention modules found; inspect UBM version")
+    return count
+
+
 def extract(a):
     import torch
     from universal_brain import load_encoder, load_processor
@@ -128,6 +141,16 @@ def extract(a):
     encoder = load_encoder(a.size, device="eeg", revision=revision,
                            progress=False).eval().to(device)
     encoder.requires_grad_(False)
+    # NeuralTrain otherwise selects packed Flash just from GPU compute capability.
+    # Windows PyTorch can have CUDA but no compiled Flash Attention kernel.
+    flash_available = getattr(torch.backends.cuda, "is_flash_attention_available", lambda: False)()
+    use_sdpa = a.attention == "sdpa" or sys.platform == "win32" or not flash_available
+    attention_backend = "native"
+    if device == "cuda" and use_sdpa:
+        from neuraltrain.models._titan import Attention
+        n = disable_packed_flash(encoder, Attention)
+        attention_backend = "per_sequence_sdpa"
+        print(f"[UBM attention] SDPA fallback enabled in {n} layers (CUDA retained)", flush=True)
     results, details = [], {}
     for si, subject in enumerate(a.subjects):
         data, info = extract_subject(a, processor, encoder, subject, si, words)
@@ -140,6 +163,7 @@ def extract(a):
     run.save_json(a.out/"eeg_meta.json", dict(encoder="facebook/universal-brain-"+a.size,
         revision=revision, package=importlib.metadata.version("universal-brain"),
         windows=a.windows, post_end=.75, pre_end=-.25, pooling="all tokens mean",
+        attention_backend=attention_backend, torch_version=str(torch.__version__),
         trials=a.trials, seed=a.seed, subjects=a.subjects, words=words.tolist(), onset=a.onset,
         details=details, lm=a.lm))
     print("[saved]", a.out/"eeg.npz", flush=True)
@@ -160,6 +184,16 @@ def smoke(a):
     z = pack({"ubm_8s":[np.arange(12).reshape(4,3)]}, 2, 2)
     assert z["trials_ubm_8s"].shape == (2,2,3)
     assert np.allclose(z["ubm_8s"], [[1.5,2.5,3.5],[7.5,8.5,9.5]])
+    class FakeAttention:
+        varlen = True
+    class FakeEncoder:
+        def __init__(self):
+            self.layers = [FakeAttention(), object(), FakeAttention()]
+        def modules(self):
+            return self.layers
+    fake = FakeEncoder()
+    assert disable_packed_flash(fake, FakeAttention) == 2
+    assert all(not x.varlen for x in fake.layers if isinstance(x, FakeAttention))
     run.smoke(a)
     print("UBM adapter smoke PASS (synthetic only; no checkpoint loaded)")
 
@@ -172,6 +206,8 @@ def main():
     p.add_argument("--subjects", default="01,02")
     p.add_argument("--size", choices=["xtiny","tiny","small","base"], default="tiny")
     p.add_argument("--revision")
+    p.add_argument("--attention", choices=["auto", "sdpa"], default="auto",
+                   help="auto selects SDPA on Windows or builds without Flash Attention")
     p.add_argument("--windows", type=float, nargs="+", default=[1.,8.])
     p.add_argument("--concepts", type=int, default=80)
     p.add_argument("--trials", type=int, default=8)

@@ -17,20 +17,32 @@ depth used as the frame source in the LilBuddy family of experiments.
 
 ### Run with the EEG already downloaded for Stage 1
 
-Use the existing CUDA PyTorch environment; the official UBM package requires
-Python 3.12+. Its dependency compatibility with your particular Windows/Python
-3.13 environment has not been tested here. If needed, use a separate Python 3.12
-environment and preserve your CUDA-enabled PyTorch install. UBM downloads its
-released checkpoint on first use (noncommercial weights).
+**Windows: use a separate virtual environment.** UBM 0.1.1 uses NeuralTrain
+0.5.0, which requires PyTorch >=2.10. Installing it globally can replace the
+CUDA PyTorch used by other projects. The RTX 3060 run successfully loaded the
+tiny checkpoint and preprocessed 63 channels under PyTorch 2.10 + CUDA 12.8,
+then failed because the Windows build omitted packed Flash Attention. The
+adapter now selects Meta's own per-sequence SDPA fallback on Windows (also
+available explicitly via `--attention sdpa`); CUDA remains enabled.
+
+For a fresh environment (requires a suitable NVIDIA driver for CUDA 12.8):
 
 ```powershell
 git pull
-python3.13 -m pip install universal-brain
-python3.13 ubm.py smoke
-python3.13 ubm.py extract --subjects 01,02 --size tiny --batch 4
-python3.13 run.py lens --out runs/ubm --lm-layer 15
-python3.13 run.py analyze --out runs/ubm --lm-layer 15
-python3.13 run.py steer --out runs/ubm --lm-layer 15 --arm ubm_1s --batch 4
+python3.13 -m venv .venv-ubm
+.\.venv-ubm\Scripts\python.exe -m pip install torch==2.10.0 torchvision==0.25.0 torchaudio==2.10.0 --index-url https://download.pytorch.org/whl/cu128
+@("torch==2.10.0+cu128","torchvision==0.25.0+cu128","torchaudio==2.10.0+cu128") | Set-Content ubm-constraints.txt
+.\.venv-ubm\Scripts\python.exe -m pip install universal-brain==0.1.1 -c ubm-constraints.txt
+```
+
+If already installed, do not reinstall. Use the same environment for all steps:
+
+```powershell
+.\.venv-ubm\Scripts\python.exe ubm.py smoke
+.\.venv-ubm\Scripts\python.exe ubm.py extract --subjects 01,02 --size tiny --batch 4
+.\.venv-ubm\Scripts\python.exe run.py lens --out runs/ubm --lm-layer 15
+.\.venv-ubm\Scripts\python.exe run.py analyze --out runs/ubm --lm-layer 15
+.\.venv-ubm\Scripts\python.exe run.py steer --out runs/ubm --lm-layer 15 --arm ubm_1s --batch 4
 ```
 
 For a quick first real run, add `--concepts 40 --trials 4` to extraction.
@@ -63,7 +75,9 @@ channel names, events and timing), `lens.npz`, `analysis.json`, `steer.json`.
 The original stages and their negative results stay intact.
 
 **Limits and status.** Synthetic adapter and compatible-analysis tests passed;
-no real UBM checkpoint or EEG was run in the development environment. The
+the local Windows run reached real EEG preprocessing and checkpoint loading, but
+packed Flash Attention failed on its first forward pass. The SDPA correction has
+passed a synthetic adapter test; actual EEG inference still needs a rerun. The
 original RSVP paradigm shows a new image every ~100 ms; even 1 s windows contain
 responses to several stimuli and 8 s windows to many more. Pre-event controls
 are not blank rest and continuous filtering may mix time. Similarity could
